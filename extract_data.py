@@ -68,16 +68,24 @@ def extract(csv_path: Path) -> dict:
     SPOT = round(float(df["underlying_price"].median()), 2)
     r_rate = float(df["interest_rate"].mean()) / 100.0
 
+    # 行使価格の窓はスポットから決める。固定値にすると指数の水準が変わったときに
+    # 窓がスポットから外れ、GEX と IV が別の帯域の話になる。2026-12-11 のデータでは
+    # スポット ¥57,565 に対して旧実装の窓 64,000-78,000 が全てスポットの上に外れ、
+    # フリップポイントがスポットと同値へフォールバックしていた。
+    # 比率は generate_nk225_charts.py と揃えてある。
+    STRIKE_MIN = int(math.floor(SPOT * 0.88 / 1000) * 1000)
+    STRIKE_MAX = int(math.ceil(SPOT * 1.25 / 1000) * 1000)
+
     MONTHLY = pick_monthly_expiries(df, date_yyyymm)
     MONTHLY_INT = {int(k): v for k, v in MONTHLY.items()}
 
     # ── OI Profile ─────────────────────────────────────────────────────────
-    # Wide range 55k-85k with 500-interval (matches volume chart range)
+    # スポット基準の窓を 500 刻みで使う（出来高チャートと同じ範囲）
     oi_by_expiry = {}
     for exp_int, _ in MONTHLY_INT.items():
         exp_str = str(exp_int)
         oi_by_expiry[exp_str] = {"call": {}, "put": {}}
-        mask = (df["expiry"] == exp_int) & (df["strike"].between(55000, 85000))
+        mask = (df["expiry"] == exp_int) & (df["strike"].between(STRIKE_MIN, STRIKE_MAX))
         for _, row in df[mask].iterrows():
             s = int(float(row["strike"]))
             if s % 500 != 0:
@@ -89,7 +97,7 @@ def extract(csv_path: Path) -> dict:
 
     all_oi_strikes = sorted({
         int(s) for s in df["strike"].unique()
-        if 55000 <= s <= 85000 and int(s) % 500 == 0
+        if STRIKE_MIN <= s <= STRIKE_MAX and int(s) % 500 == 0
     })
 
     total_call_oi = {}
@@ -117,7 +125,7 @@ def extract(csv_path: Path) -> dict:
     # ── GEX ────────────────────────────────────────────────────────────────
     gex_mask = (
         df["expiry"].isin(list(MONTHLY_INT.keys())) &
-        df["strike"].between(64000, 78000) &
+        df["strike"].between(STRIKE_MIN, STRIKE_MAX) &
         (df["iv"] > 0) & (df["iv"] < 200) &
         (df["oi"] > 0)
     )
@@ -162,7 +170,7 @@ def extract(csv_path: Path) -> dict:
         iv_smile[exp_str] = {"call": {}, "put": {}}
         mask = (
             (df["expiry"] == exp_int) &
-            df["strike"].between(64000, 78000) &
+            df["strike"].between(STRIKE_MIN, STRIKE_MAX) &
             (df["iv"] > 0) & (df["iv"] < 150)
         )
         for _, row in df[mask].iterrows():
@@ -186,7 +194,7 @@ def extract(csv_path: Path) -> dict:
     for _, row in df.iterrows():
         s   = float(row["strike"])
         vol = float(row["volume"])
-        if not (55000 <= s <= 85000 and s % 500 == 0 and vol > 0):
+        if not (STRIKE_MIN <= s <= STRIKE_MAX and s % 500 == 0 and vol > 0):
             continue
         key = str(int(s))
         if row["side"] == "call":
@@ -196,7 +204,7 @@ def extract(csv_path: Path) -> dict:
 
     vol_strikes = sorted({
         int(s) for s in df["strike"].unique()
-        if 55000 <= s <= 85000 and s % 500 == 0
+        if STRIKE_MIN <= s <= STRIKE_MAX and s % 500 == 0
     })
     vol_totals = {
         str(s): vol_call.get(str(s), 0) + vol_put.get(str(s), 0)
